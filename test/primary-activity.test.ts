@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
+import { PROFILE_STATUS_KEY } from "../src/profile/runtime.ts";
 import { ACTIVITY_STATUS_KEY, registerActivityStatus } from "../src/primary/activity.ts";
+
+describe("activity status key order", () => {
+  it("sorts immediately after the profile key and after the adhd keys", () => {
+    const keys = ["i-have-adhd", "i-have-adhd-review-gate", PROFILE_STATUS_KEY, ACTIVITY_STATUS_KEY];
+    const shuffled = [ACTIVITY_STATUS_KEY, "i-have-adhd-review-gate", PROFILE_STATUS_KEY, "i-have-adhd"];
+    assert.deepEqual(shuffled.sort((a, b) => a.localeCompare(b)), keys);
+  });
+});
 
 type Handler = (event: { type: string }, ctx: unknown) => void;
 

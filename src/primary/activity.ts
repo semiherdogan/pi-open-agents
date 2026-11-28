@@ -6,6 +6,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { PROFILE_STATUS_KEY } from "../profile/runtime.ts";
 import {
   createTimingTracker,
   Phase,
@@ -18,7 +19,9 @@ import {
 } from "../subagent/timing-format.ts";
 import { formatCompactActivity, formatCompactLiveActivity } from "./activity-format.ts";
 
-export const ACTIVITY_STATUS_KEY = "open-agents-activity";
+// Pi's footer sorts statuses by key (localeCompare). Prefixing with the profile
+// key places this status immediately right of the profile status.
+export const ACTIVITY_STATUS_KEY = `${PROFILE_STATUS_KEY}-activity`;
 
 const TICK_MS = 1000;
 const SHUTDOWN_EVENT = "session_shutdown";
