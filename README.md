@@ -1,6 +1,11 @@
 # pi-open-agents
 
-> **Personal fork** of [andrea-tomassi/pi-open-agents](https://github.com/andrea-tomassi/pi-open-agents), synced weekly from upstream. It adds a runtime permission policy (user and project `permissions.json`, argv-level bash and git checks, restrict/role delegation, permission summaries in system prompts). See [PERMISSIONS.md](PERMISSIONS.md). Not published to npm; the npm badge below refers to upstream.
+> **Personal fork** of [andrea-tomassi/pi-open-agents](https://github.com/andrea-tomassi/pi-open-agents), synced weekly from upstream. Not published to npm; the npm badge below refers to upstream. This fork adds:
+>
+> - **Permission policy**: user and project `permissions.json`, argv-level bash and git checks, restrict/role delegation, permission summaries in system prompts, `/permissions` command. See [PERMISSIONS.md](PERMISSIONS.md).
+> - **Agent profiles**: map agents to physical models through `profile/<agent>` virtual models, resolved at request time and switched with `/profile`, with an optional project layer. See [PROFILES.md](PROFILES.md).
+> - **Run timing**: live elapsed time on subagent status lines, primary run activity in the footer, `/last-run` for the last run's timing breakdown.
+> - **Agent includes**: body-level `include:` directives in agent markdown, guarded under a strict permission policy.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/andrea-tomassi/pi-open-agents/refs/heads/main/pi-open-agents-banner.png" alt="pi-open-agents" width="768">
