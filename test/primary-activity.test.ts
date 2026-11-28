@@ -9,9 +9,12 @@ function harness(hasUI = true) {
   let t = 0;
   const handlers = new Map<string, Handler>();
   const statuses: Array<string | undefined> = [];
+  const notifications: string[] = [];
+  let command: ((args: string, ctx: unknown) => Promise<void>) | undefined;
   const ctx = {
     hasUI,
     ui: {
+      notify(text: string) { notifications.push(text); },
       theme: { fg: (color: string, text: string) => `${color}:${text}` },
       setStatus(key: string, text: string | undefined) {
         assert.equal(key, ACTIVITY_STATUS_KEY);
@@ -20,6 +23,7 @@ function harness(hasUI = true) {
     },
   };
   const pi = {
+    registerCommand(_name: string, options: { handler: typeof command }) { command = options.handler; },
     on(name: string, handler: Handler) {
       handlers.set(name, handler);
     },
@@ -27,6 +31,8 @@ function harness(hasUI = true) {
   registerActivityStatus(pi as never, { now: () => t });
   return {
     statuses,
+    notifications,
+    runCommand: () => command!("", ctx),
     advance(ms: number) {
       t += ms;
     },
@@ -54,7 +60,7 @@ describe("registerActivityStatus", () => {
   it("shows what the run is waiting on and flags a silent provider", () => {
     const h = harness();
     h.emit({ type: "agent_start" });
-    assert.deepEqual(h.statuses, []);
+    assert.equal(h.last(), "dim:processing 0s");
     h.emit({ type: "turn_start" });
     assert.equal(h.last(), "dim:waiting for provider 0s");
     h.advance(31000);
@@ -82,12 +88,25 @@ describe("registerActivityStatus", () => {
     h.emit({ type: "tool_execution_end", toolCallId: "t1" });
     h.emit({ type: "agent_end", messages: [] });
     h.emit({ type: "agent_settled", aborted: false });
-    assert.equal(h.last(), "dim:last run: model 6s (wait 6s) · tools 3s");
+    assert.equal(h.last(), "dim:⏱ 9s");
 
     const count = h.statuses.length;
     h.advance(5000);
     mock.timers.tick(5000);
     assert.equal(h.statuses.length, count);
+  });
+
+  it("shows the completed output rate without a live metric breakdown", () => {
+    const h = harness();
+    h.emit({ type: "agent_start" });
+    h.emit({ type: "turn_start" });
+    h.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "hello" } });
+    h.advance(2000);
+    mock.timers.tick(1000);
+    assert.equal(h.last(), "dim:writing 2s");
+    h.emit(assistantEnd({ usage: { output: 168 } }));
+    h.emit({ type: "agent_settled" });
+    assert.equal(h.last(), "dim:⏱ 2s · 84 tok/s");
   });
 
   it("starts the breakdown over for the next run", () => {
@@ -105,7 +124,7 @@ describe("registerActivityStatus", () => {
     h.advance(1000);
     h.emit(assistantEnd());
     h.emit({ type: "agent_settled", aborted: false });
-    assert.equal(h.last(), "dim:last run: model 1s (wait 1s)");
+    assert.equal(h.last(), "dim:⏱ 1s");
   });
 
   it("flags a provider error and keeps counting it across the retry", () => {
@@ -114,7 +133,7 @@ describe("registerActivityStatus", () => {
     h.emit({ type: "turn_start" });
     h.advance(2000);
     h.emit(assistantEnd({ stopReason: "error", errorMessage: "503 Service Unavailable" }));
-    assert.equal(h.last(), "error:provider error 0s: 503 Service Unavailable");
+    assert.equal(h.last(), "error:provider error 0s");
     h.emit({ type: "agent_end", messages: [] });
     h.advance(4000);
     h.emit({ type: "agent_start" });
@@ -123,7 +142,24 @@ describe("registerActivityStatus", () => {
     h.advance(1000);
     h.emit(assistantEnd());
     h.emit({ type: "agent_settled", aborted: false });
-    assert.equal(h.last(), "dim:last run: model 3s (wait 3s) · errors 1 (4s)");
+    assert.equal(h.last(), "dim:⏱ 7s · errors 1 · retry 4s");
+  });
+
+  it("shows the last completed breakdown during a new run and clears it on shutdown", async () => {
+    const h = harness();
+    await h.runCommand();
+    assert.equal(h.notifications.at(-1), "No completed run in this session.");
+    h.emit({ type: "agent_start" });
+    h.emit({ type: "turn_start" });
+    h.advance(2000);
+    h.emit(assistantEnd());
+    h.emit({ type: "agent_settled" });
+    h.emit({ type: "agent_start" });
+    await h.runCommand();
+    assert.equal(h.notifications.at(-1), "model 2s (wait 2s)");
+    h.emit({ type: "session_shutdown" });
+    await h.runCommand();
+    assert.equal(h.notifications.at(-1), "No completed run in this session.");
   });
 
   it("stays silent without a UI", () => {

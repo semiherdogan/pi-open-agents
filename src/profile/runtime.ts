@@ -49,6 +49,8 @@ const PART_SEPARATOR = " · ";
 const STATUS_OPEN = "[";
 const STATUS_CLOSE = "]";
 const WHITESPACE = /\s/;
+const ASSISTANT_ROLE = "assistant";
+const STOP_REASON = { error: "error", aborted: "aborted" } as const;
 
 const LEVEL = {
   info: "info",
@@ -257,13 +259,32 @@ export function registerProfiles(pi: ExtensionAPI, options: ProfileRuntimeOption
     pi.setThinkingLevel(entry.thinking);
   }
 
+  let latestRoute: { provider: string; model: string } | undefined;
+
+  function rebuildLatestRoute(ctx: ExtensionContext): void {
+    latestRoute = undefined;
+    const messages = ctx.sessionManager.buildSessionProjection().messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role !== ASSISTANT_ROLE || message.stopReason === STOP_REASON.error || message.stopReason === STOP_REASON.aborted) continue;
+      latestRoute = { provider: message.provider, model: message.model };
+      return;
+    }
+  }
+
   function statusText(ctx: ExtensionContext, active: ActiveProfile): string {
     const parts = [active.name];
     if (layer !== undefined) parts.push(PROJECT_MARKER);
     const agent = options.getActiveAgent();
     if (agent !== undefined && bound.has(agent.name) && isVirtualFor(ctx.model, agent.name)) {
       const entry = lookupRoute(active.profile, agent.name);
-      if (entry !== undefined) parts.push(entry.model);
+      if (entry !== undefined) {
+        const configured = splitModelRef(entry.model);
+        const routed = latestRoute === undefined ? undefined : ctx.modelRegistry.find(latestRoute.provider, latestRoute.model);
+        if (configured === undefined || routed === undefined || configured.provider !== routed.provider || configured.id !== routed.id) {
+          parts.push(entry.model);
+        }
+      }
     }
     const style = (color: (typeof THEME_COLOR)[keyof typeof THEME_COLOR], text: string) =>
       ctx.ui.theme.fg(color, text);
@@ -274,7 +295,7 @@ export function registerProfiles(pi: ExtensionAPI, options: ProfileRuntimeOption
     ].join("");
   }
 
-  function refresh(ctx: ExtensionContext): void {
+  function refresh(ctx: ExtensionContext, updateThinking = true): void {
     if (!ctx.hasUI) return;
     let active: ActiveProfile;
     try {
@@ -283,7 +304,7 @@ export function registerProfiles(pi: ExtensionAPI, options: ProfileRuntimeOption
       ctx.ui.setStatus(PROFILE_STATUS_KEY, undefined);
       return;
     }
-    syncThinking(ctx, active.profile);
+    if (updateThinking) syncThinking(ctx, active.profile);
     ctx.ui.setStatus(PROFILE_STATUS_KEY, statusText(ctx, active));
   }
 
@@ -369,6 +390,7 @@ export function registerProfiles(pi: ExtensionAPI, options: ProfileRuntimeOption
 
   if (!options.isSubagent) {
     pi.on("session_start", async (_event, ctx) => {
+      if (ctx.hasUI) rebuildLatestRoute(ctx);
       await restoreModel(ctx);
       notifyResolutionFailure(ctx);
       refresh(ctx);
@@ -377,6 +399,23 @@ export function registerProfiles(pi: ExtensionAPI, options: ProfileRuntimeOption
     pi.on("before_agent_start", (_event, ctx) => {
       refresh(ctx);
       return undefined;
+    });
+
+    pi.on("message_end", (event, ctx) => {
+      const message = event.message;
+      if (!ctx.hasUI || message.role !== ASSISTANT_ROLE || message.stopReason === STOP_REASON.error || message.stopReason === STOP_REASON.aborted) return;
+      latestRoute = { provider: message.provider, model: message.model };
+      refresh(ctx, false);
+    });
+
+    pi.on("session_tree", (_event, ctx) => {
+      if (ctx.hasUI) rebuildLatestRoute(ctx);
+      refresh(ctx, false);
+    });
+
+    pi.on("session_compact", (_event, ctx) => {
+      if (ctx.hasUI) rebuildLatestRoute(ctx);
+      refresh(ctx, false);
     });
 
     pi.registerCommand(PROFILES_COMMAND, {

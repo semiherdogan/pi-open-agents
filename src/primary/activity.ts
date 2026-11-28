@@ -13,15 +13,14 @@ import {
   type TimingTracker,
 } from "../subagent/timing.ts";
 import {
-  formatLivePhase,
   formatTimingSummary,
   timingSeverity,
 } from "../subagent/timing-format.ts";
+import { formatCompactActivity, formatCompactLiveActivity } from "./activity-format.ts";
 
 export const ACTIVITY_STATUS_KEY = "open-agents-activity";
 
 const TICK_MS = 1000;
-const LAST_RUN_PREFIX = "last run: ";
 const SHUTDOWN_EVENT = "session_shutdown";
 
 export interface ActivityStatusOptions {
@@ -37,6 +36,14 @@ export function registerActivityStatus(
   let latest: ExtensionContext | undefined;
   let interval: ReturnType<typeof setInterval> | undefined;
   let shown: string | undefined;
+  let lastSummary: string | undefined;
+
+  pi.registerCommand("last-run", {
+    description: "Show the last completed primary run timing breakdown",
+    handler: async (_args, ctx) => {
+      if (ctx.hasUI) ctx.ui.notify(lastSummary ?? "No completed run in this session.", "info");
+    },
+  });
 
   const show = (ctx: ExtensionContext, text: string | undefined) => {
     if (text === shown) return;
@@ -56,11 +63,7 @@ export function registerActivityStatus(
     const timing = tracker.snapshot();
     if (timing.phase === Phase.idle) {
       stopTicking();
-      const summary = formatTimingSummary(timing);
-      show(
-        ctx,
-        summary === undefined ? undefined : ctx.ui.theme.fg("dim", `${LAST_RUN_PREFIX}${summary}`),
-      );
+      show(ctx, lastSummary === undefined ? undefined : ctx.ui.theme.fg("dim", formatCompactActivity(timing)));
       return;
     }
     // The elapsed part of the label only moves with the clock, not with events.
@@ -70,7 +73,7 @@ export function registerActivityStatus(
     }
     show(
       ctx,
-      ctx.ui.theme.fg(timingSeverity(timing, timing.at), formatLivePhase(timing, timing.at)),
+      ctx.ui.theme.fg(timingSeverity(timing, timing.at), formatCompactLiveActivity(timing)),
     );
   };
 
@@ -80,8 +83,12 @@ export function registerActivityStatus(
     if (event.type === TimingEventType.agentStart && tracker.snapshot().phase === Phase.idle) {
       tracker = createTimingTracker(now, Phase.other);
     }
-    if (!tracker.handle(event)) return;
+    const changed = tracker.handle(event);
+    if (!changed && event.type !== TimingEventType.agentStart) return;
     latest = ctx;
+    if (event.type === TimingEventType.agentSettled) {
+      lastSummary = formatTimingSummary(tracker.snapshot()) ?? "No timing breakdown available for the last run.";
+    }
     refresh();
   };
 
@@ -100,6 +107,8 @@ export function registerActivityStatus(
     stopTicking();
     latest = undefined;
     shown = undefined;
+    lastSummary = undefined;
+    tracker = createTimingTracker(now, Phase.idle);
     if (ctx.hasUI) ctx.ui.setStatus(ACTIVITY_STATUS_KEY, undefined);
   });
 }

@@ -218,6 +218,8 @@ function makeHarness(options: HarnessOptions) {
     appendEntry() {},
   };
 
+  let projectionCount = 0;
+  let profileStatusWrites = 0;
   const ctx = {
     cwd: options.cwd,
     get model() {
@@ -238,6 +240,7 @@ function makeHarness(options: HarnessOptions) {
       },
       setWidget() {},
       setStatus(key: string, text: string | undefined) {
+        if (key === PROFILE_STATUS_KEY) profileStatusWrites++;
         statuses.set(key, text);
       },
     },
@@ -253,6 +256,10 @@ function makeHarness(options: HarnessOptions) {
     },
     sessionManager: {
       getEntries: () => entries,
+      buildSessionProjection: () => {
+        projectionCount++;
+        return { messages: entries };
+      },
       getSessionFile: () => undefined,
       getLeafId: () => undefined,
     },
@@ -311,6 +318,11 @@ function makeHarness(options: HarnessOptions) {
     callTool,
     route,
     command,
+    emit: async (event: string, message?: unknown) => {
+      for (const handler of handlers.get(event) ?? []) await handler({ type: event, message } as never, ctx as never);
+    },
+    getProjectionCount: () => projectionCount,
+    getProfileStatusWrites: () => profileStatusWrites,
     getThinkingLevel: () => thinkingLevel,
   };
 }
@@ -922,6 +934,56 @@ run("profile wiring: /profile completions survive an unreadable profiles path", 
 });
 
 // ─── Status and thinking ─────────────────────────────────────────────────────
+
+run("profile status follows assistant completion before tools finish and rebuilds on lifecycle events", async () => {
+  const ws = makeWorkspace();
+  try {
+    ws.writeProfile("work", { alpha: { model: ATTRIBUTION } });
+    ws.writeState("work");
+    ws.writeAgent("alpha");
+    const entries: unknown[] = [];
+    const h = makeHarness({ cwd: ws.cwd, flags: { agent: "alpha" }, entries, physical: [model("anthropic", "claude-a"), model("other", "claude-a")] });
+    const status = () => h.statuses.get(PROFILE_STATUS_KEY);
+    await h.start();
+    assert.equal(status(), `[work${PART_SEPARATOR}anthropic/claude-a]`);
+    const initialProjections = h.getProjectionCount();
+    const assistant = { role: "assistant", provider: "anthropic", model: "claude-a", stopReason: "toolUse" };
+    entries.push(assistant);
+    await h.emit("message_end", assistant);
+    assert.equal(status(), "[work]");
+    const writesAfterAssistant = h.getProfileStatusWrites();
+
+    await h.emit("message_end", { role: "toolResult" });
+    await h.emit("turn_end", assistant);
+    await h.emit("message_end", { role: "user" });
+    for (const stopReason of ["error", "aborted"]) {
+      entries.push({ role: "assistant", provider: "other", model: "claude-a", stopReason });
+      await h.emit("message_end", entries[entries.length - 1]);
+    }
+    assert.equal(status(), "[work]");
+    assert.equal(h.getProfileStatusWrites(), writesAfterAssistant);
+
+    entries.push({ role: "assistant", provider: "other", model: "claude-a", stopReason: "stop" });
+    await h.emit("message_end", entries[entries.length - 1]);
+    assert.equal(status(), `[work${PART_SEPARATOR}anthropic/claude-a]`);
+    entries.push({ role: "assistant", provider: "unknown", model: "missing", stopReason: "stop" });
+    await h.emit("message_end", entries[entries.length - 1]);
+    assert.equal(status(), `[work${PART_SEPARATOR}anthropic/claude-a]`);
+    assert.equal(h.getProjectionCount(), initialProjections);
+    entries.splice(1);
+    await h.emit("session_tree");
+    assert.equal(status(), "[work]");
+    await h.start("reload");
+    assert.equal(status(), "[work]");
+    entries.length = 0;
+    await h.emit("session_compact");
+    assert.equal(status(), `[work${PART_SEPARATOR}anthropic/claude-a]`);
+    await h.start("new");
+    assert.equal(status(), `[work${PART_SEPARATOR}anthropic/claude-a]`);
+  } finally {
+    ws.dispose();
+  }
+});
 
 run("profile wiring: the footer shows the profile and the routed model", async () => {
   const ws = makeWorkspace();
